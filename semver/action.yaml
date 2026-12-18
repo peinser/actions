@@ -7,9 +7,34 @@ inputs:
     required: true
   bump:
     description: What version to bump; patch (default), minor, or major.
-    required: true
+    required: false
+    default: patch
 outputs:
   current:
     description: The SemVer of the application that will be released.
+    value: ${{ steps.bump.outputs.current }}
   next:
     description: The next SemVer of the application that will be released.
+    value: ${{ steps.bump.outputs.next }}
+
+runs:
+  using: composite
+  steps:
+    - id: bump
+      shell: bash
+      env:
+        CURRENT_VERSION: ${{ inputs.current-version }}
+        BUMP: ${{ inputs.bump }}
+      run: |
+        set -euo pipefail
+
+        case "${BUMP}" in
+          patch|minor|major) ;;
+          *) echo "bump must be patch, minor or major, got '${BUMP}'." >&2; exit 1 ;;
+        esac
+
+        next="$("${GITHUB_ACTION_PATH}/semver" bump "${BUMP}" "${CURRENT_VERSION}")"
+        {
+          printf 'current=%s\n' "${CURRENT_VERSION}"
+          printf 'next=%s\n' "${next}"
+        } >> "${GITHUB_OUTPUT}"

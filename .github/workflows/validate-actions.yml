@@ -6,12 +6,15 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Validate VERSION format
         run: |
@@ -28,7 +31,7 @@ jobs:
             exit 1
           fi
 
-      - name: Validate action documentation
+      - name: Validate action metadata and documentation
         run: |
           set -euo pipefail
 
@@ -38,13 +41,22 @@ jobs:
               echo "Missing README.md for action in ${action_dir}" >&2
               exit 1
             fi
+            # A reusable workflow saved as action.yaml, or an action without runs:, does nothing.
+            if ! grep -q '^runs:' "${action_file}"; then
+              echo "${action_file} has no runs: section. Reusable workflows belong in .github/workflows/." >&2
+              exit 1
+            fi
           done < <(find . -mindepth 2 -maxdepth 2 -name action.yaml -type f | sort)
 
       - name: Validate examples avoid @main
         run: |
           set -euo pipefail
 
-          if grep -R --line-number -E 'uses:\s+[^[:space:]]+@main' README.md */README.md; then
+          if grep -R --line-number -E 'uses:\s+[^[:space:]]+@main' README.md ./*/README.md; then
             echo "Found @main in docs. Use @vMAJOR tags instead." >&2
             exit 1
           fi
+
+      # Lints the workflows, including the shell in their run: steps (shellcheck).
+      - name: Lint workflows
+        run: docker run --rm -v "${PWD}:/repo" -w /repo rhysd/actionlint:1.7.12 -color

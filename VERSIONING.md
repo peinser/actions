@@ -42,7 +42,3 @@ After pushing `v1.0.0`, the workflow updates `v1` to the same commit.
   - `VERSION` uses `MAJOR.MINOR.PATCH` format.
   - Every action directory with `action.yaml` also has `README.md`.
   - Documentation examples do not use `@main`.
-
-## Initial setup required
-
-No tags exist yet in this repository. Create and push the first release tag (for example `v1.0.0`) to initialize `v1`.

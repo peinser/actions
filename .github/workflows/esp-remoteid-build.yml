@@ -59,34 +59,39 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
       - name: Restore compiler cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /github/home/.ccache
           key: idf-${{ inputs.idf-version }}-${{ inputs.target }}-${{ hashFiles('**/*.c', '**/*.h', '**/*.cpp', '**/CMakeLists.txt', '**/idf_component.yml') }}
           restore-keys: |
             idf-${{ inputs.idf-version }}-${{ inputs.target }}-
 
+      # Inputs reach shell scripts only through the environment, so they cannot inject commands.
       - name: Write sdkconfig overlay
         if: inputs.sdkconfig-overlay-b64 != ''
         shell: bash
+        env:
+          OVERLAY_B64: ${{ inputs.sdkconfig-overlay-b64 }}
+          PROJECT_PATH: ${{ inputs.project-path }}
         run: |
           set -euo pipefail
-          printf '%s' "${{ inputs.sdkconfig-overlay-b64 }}" \
-            | base64 --decode > "${{ inputs.project-path }}/sdkconfig.overlay"
+          printf '%s' "${OVERLAY_B64}" | base64 --decode > "${PROJECT_PATH}/sdkconfig.overlay"
           echo "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.overlay" >> "$GITHUB_ENV"
 
       - name: Build
         shell: bash
         working-directory: ${{ inputs.project-path }}
+        env:
+          TARGET: ${{ inputs.target }}
         run: |
           set -euo pipefail
           . /opt/esp/idf/export.sh
-          idf.py set-target ${{ inputs.target }} build
+          idf.py set-target "${TARGET}" build
 
       - name: Print firmware size
         shell: bash
@@ -99,16 +104,16 @@ jobs:
       - name: Locate app binary
         id: locate
         shell: bash
+        env:
+          PROJECT_PATH: ${{ inputs.project-path }}
         run: |
           set -euo pipefail
-          project="${{ inputs.project-path }}"
-          app=$(python3 -c \
-            "import json; d=json.load(open('$project/build/project_description.json')); print(d['app_bin'])")
-          echo "app=$project/build/$app" >> "$GITHUB_OUTPUT"
+          app="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["app_bin"])' "${PROJECT_PATH}/build/project_description.json")"
+          echo "app=${PROJECT_PATH}/build/${app}" >> "$GITHUB_OUTPUT"
 
       - name: Upload artifact
         id: upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-name }}
           retention-days: ${{ inputs.artifact-retention-days }}

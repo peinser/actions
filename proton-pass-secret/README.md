@@ -8,9 +8,9 @@ This composite action logs in to Proton Pass with a Personal Access Token (PAT) 
 2. Resolves either:
    - a provided `pass://...` secret reference via `pass-cli run`, or
    - an item field via `pass-cli item view --share-id` + (`--item-id` or `--item-title`).
-3. Base64-encodes the resolved value and exposes it as the `secret` output.
-4. Masks the encoded value in workflow logs.
-5. Optionally logs out (`logout: true` by default).
+3. Writes the value to a file readable only by the runner user (`file` output), and exposes it base64-encoded as the `secret` output.
+4. Masks the value in workflow logs: the encoded value, and the raw value (line by line for multi-line values).
+5. Optionally logs out (`logout: true` by default), also when the step fails.
 
 ## Inputs
 
@@ -39,12 +39,13 @@ Unsupported field values cause the action to fail with an explicit error. To add
 
 ## Outputs
 
-- `secret`: resolved secret value, **base64-encoded**.
-
-All output values are base64-encoded to safely pass multiline secrets (such as kubeconfigs or certificates) through `GITHUB_OUTPUT`. Decode in your workflow:
+- `file`: path to a file holding the resolved value as is (mode `0600`, in `RUNNER_TEMP`, removed with the job). Prefer this for multi-line secrets such as kubeconfigs or certificates: the value never passes through step outputs or the shell.
+- `secret`: resolved secret value, **base64-encoded**, so multi-line values survive `GITHUB_OUTPUT`. Decode it in your workflow, passing it through `env:`:
 
 ```yaml
-- run: echo "${{ steps.<step-id>.outputs.secret }}" | base64 -d > secret.txt
+- env:
+    SECRET_B64: ${{ steps.<step-id>.outputs.secret }}
+  run: printf '%s' "${SECRET_B64}" | base64 -d > secret.txt
 ```
 
 ## Requirements and assumptions
@@ -104,10 +105,12 @@ jobs:
           secret-reference: pass://CI Vault/Service API/password
 
       - name: Use resolved secret
+        env:
+          SERVICE_API_TOKEN_FILE: ${{ steps.proton_secret.outputs.file }}
         run: |
-          SERVICE_API_TOKEN="$(echo "${{ steps.proton_secret.outputs.secret }}" | base64 -d)"
+          SERVICE_API_TOKEN="$(cat "${SERVICE_API_TOKEN_FILE}")"
           test -n "${SERVICE_API_TOKEN}"
-          echo "Secret was resolved and decoded"
+          echo "Secret was resolved"
 ```
 
 Using `vault-share-id` + `item-id`:
@@ -118,7 +121,7 @@ Using `vault-share-id` + `item-id`:
   uses: peinser/actions/proton-pass-secret@v1
   with:
     personal-access-token: ${{ secrets.PROTON_PASS_PAT }}
-    vault-share-id: kxMSS9Ok_rQjUdXujFCR2w5w43oEtH9bGpq5gvMry_buisSpwbzfdiWdIrJJ7_fbf8a1xFjFzXcku1VmTPSfIQ==
+    vault-share-id: <share-id-from-pass-cli-vault-list>
     item-id: meepmeep
     field: note
 ```
@@ -131,19 +134,20 @@ Using `vault-share-id` + `item-title`:
   uses: peinser/actions/proton-pass-secret@v1
   with:
     personal-access-token: ${{ secrets.PROTON_PASS_PAT }}
-    vault-share-id: kxMSS9Ok_rQjUdXujFCR2w5w43oEtH9bGpq5gvMry_buisSpwbzfdiWdIrJJ7_fbf8a1xFjFzXcku1VmTPSfIQ==
+    vault-share-id: <share-id-from-pass-cli-vault-list>
     item-title: KUBECONFIG
     field: note
 
 - name: Deploy with resolved kubeconfig
-  run: |
-    echo "${{ steps.proton_secret.outputs.secret }}" | base64 -d > kubeconfig
-    export KUBECONFIG=$(pwd)/kubeconfig
-    kubectl get nodes
+  env:
+    KUBECONFIG: ${{ steps.proton_secret.outputs.file }}
+  run: kubectl get nodes
 ```
 
 ## Security notes
 
+- Inputs reach the action's script only through environment variables, never as script text, so a value containing quotes or `$(...)` cannot run as shell code. Do the same in your own steps: pass outputs through `env:` rather than `${{ ... }}` inside `run:`.
+- In multi-line values, lines shorter than 8 characters are not masked: masking structural lines such as `}` or `---` would blank them in every log. Never print secret files.
 - Prefer PAT login for CI; avoid username/password automation where possible.
 - Keep PAT scope narrow (least privilege).
 - Never print secret outputs directly to logs.

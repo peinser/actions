@@ -30,66 +30,79 @@ outputs:
   secret:
     description: Resolved secret value, base64-encoded.
     value: ${{ steps.get-secret.outputs.secret }}
+  file:
+    description: Path to a file (mode 0600, in RUNNER_TEMP) holding the resolved secret value as is.
+    value: ${{ steps.get-secret.outputs.file }}
 
 runs:
   using: composite
   steps:
     - id: get-secret
       shell: bash
+      # Inputs reach the script only through the environment: an input pasted into the
+      # script with an expression would run as shell code if it contained quotes or $(...).
+      env:
+        PROTON_PASS_PERSONAL_ACCESS_TOKEN: ${{ inputs.personal-access-token }}
+        SECRET_REFERENCE: ${{ inputs.secret-reference }}
+        VAULT_SHARE_ID: ${{ inputs.vault-share-id }}
+        ITEM_ID: ${{ inputs.item-id }}
+        ITEM_TITLE: ${{ inputs.item-title }}
+        FIELD: ${{ inputs.field }}
+        LOGOUT: ${{ inputs.logout }}
       run: |
         set -euo pipefail
+
+        # Workflow commands must have %, CR and LF escaped.
+        add_mask() {
+          local value="${1//'%'/%25}"
+          value="${value//$'\r'/%0D}"
+          value="${value//$'\n'/%0A}"
+          printf '::add-mask::%s\n' "${value}"
+        }
 
         if ! command -v pass-cli >/dev/null 2>&1; then
           echo "pass-cli is not available in PATH. Ensure pass-cli is installed, or run the proton-pass-install action first." >&2
           exit 1
         fi
 
-        token="${{ inputs.personal-access-token }}"
-        secret_reference_input="${{ inputs.secret-reference }}"
-        vault_share_id="${{ inputs.vault-share-id }}"
-        item_id="${{ inputs.item-id }}"
-        item_title="${{ inputs.item-title }}"
-        field_name="${{ inputs.field }}"
-        do_logout="${{ inputs.logout }}"
-
-        PROTON_PASS_PERSONAL_ACCESS_TOKEN="${token}" pass-cli login
-
-        if [ -n "${secret_reference_input}" ]; then
-          secret_value="$(SECRET_REFERENCE="${secret_reference_input}" pass-cli run -- bash -c 'printf "%s" "${SECRET_REFERENCE}"')"
-        else
-          if [ -z "${vault_share_id}" ]; then
+        if [ -z "${SECRET_REFERENCE}" ]; then
+          if [ -z "${VAULT_SHARE_ID}" ]; then
             echo "Either secret-reference or vault-share-id must be provided." >&2
             exit 1
           fi
-
-          if [ -n "${item_id}" ] && [ -n "${item_title}" ]; then
+          if [ -n "${ITEM_ID}" ] && [ -n "${ITEM_TITLE}" ]; then
             echo "Provide either item-id or item-title, not both." >&2
             exit 1
           fi
-
-          if [ -z "${item_id}" ] && [ -z "${item_title}" ]; then
+          if [ -z "${ITEM_ID}" ] && [ -z "${ITEM_TITLE}" ]; then
             echo "When using vault-share-id, provide item-id or item-title." >&2
             exit 1
           fi
-
-          view_args=(--share-id "${vault_share_id}" --output json)
-          if [ -n "${item_id}" ]; then
-            view_args+=(--item-id "${item_id}")
-          else
-            view_args+=(--item-title "${item_title}")
+          if [ "${FIELD}" != "note" ]; then
+            echo "Unsupported field type: ${FIELD}. Supported fields: note" >&2
+            exit 1
           fi
+        fi
 
-          item_json="$(pass-cli item view "${view_args[@]}")"
+        pass-cli login
+        # Log out even when a later step fails, so no session outlives the job.
+        if [ "${LOGOUT}" = "true" ]; then
+          trap 'pass-cli logout >/dev/null 2>&1 || true' EXIT
+        fi
+        unset PROTON_PASS_PERSONAL_ACCESS_TOKEN
 
-          case "${field_name}" in
-            note)
-              secret_value="$(printf '%s' "${item_json}" | jq -r '.item.content.note // empty')"
-              ;;
-            *)
-              echo "Unsupported field type: ${field_name}. Supported fields: note" >&2
-              exit 1
-              ;;
-          esac
+        if [ -n "${SECRET_REFERENCE}" ]; then
+          # pass-cli run masks secrets in its child's output by default, which would replace
+          # the value with a placeholder. The output is captured here, never printed.
+          secret_value="$(pass-cli run --no-masking -- bash -c 'printf "%s" "${SECRET_REFERENCE}"')"
+        else
+          view_args=(--share-id "${VAULT_SHARE_ID}" --output json)
+          if [ -n "${ITEM_ID}" ]; then
+            view_args+=(--item-id "${ITEM_ID}")
+          else
+            view_args+=(--item-title "${ITEM_TITLE}")
+          fi
+          secret_value="$(pass-cli item view "${view_args[@]}" | jq -r '.item.content.note // empty')"
         fi
 
         if [ -z "${secret_value}" ]; then
@@ -97,11 +110,26 @@ runs:
           exit 1
         fi
 
-        encoded_value="$(printf '%s' "${secret_value}" | base64 -w 0)"
-        echo "::add-mask::${encoded_value}"
-
-        printf 'secret=%s\n' "${encoded_value}" >> "${GITHUB_OUTPUT}"
-
-        if [ "${do_logout}" = "true" ]; then
-          pass-cli logout >/dev/null 2>&1 || true
+        # Logs are masked line by line, so a multi-line secret is masked per line. Short lines
+        # (`}`, `---`, `data:`) are left out: masking them would blank them in every log.
+        if [[ "${secret_value}" == *$'\n'* ]]; then
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            if [ "${#line}" -ge 8 ]; then
+              add_mask "${line}"
+            fi
+          done <<< "${secret_value}"
+        else
+          add_mask "${secret_value}"
         fi
+
+        encoded_value="$(printf '%s' "${secret_value}" | base64 -w 0)"
+        add_mask "${encoded_value}"
+
+        secret_file="$(mktemp "${RUNNER_TEMP}/proton-pass-secret.XXXXXX")"
+        printf '%s' "${secret_value}" > "${secret_file}"
+
+        {
+          printf 'secret=%s\n' "${encoded_value}"
+          printf 'file=%s\n' "${secret_file}"
+        } >> "${GITHUB_OUTPUT}"
